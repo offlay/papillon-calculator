@@ -1,5 +1,8 @@
 -- Выполнить один раз в SQL Editor нового проекта Supabase.
 create extension if not exists pgcrypto;
+create schema if not exists private;
+revoke all on schema private from public;
+grant usage on schema private to authenticated;
 
 create table public.moderators (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -7,14 +10,14 @@ create table public.moderators (
   role text not null check (role in ('admin','moderator')),
   created_at timestamptz not null default now()
 );
-create function public.is_moderator() returns boolean language sql stable security definer set search_path=public as $$
-  select exists(select 1 from public.moderators where user_id=auth.uid());
+create function private.is_moderator() returns boolean language sql stable security definer set search_path=public as $$
+  select exists(select 1 from public.moderators where user_id=(select auth.uid()));
 $$;
-create function public.is_admin() returns boolean language sql stable security definer set search_path=public as $$
-  select exists(select 1 from public.moderators where user_id=auth.uid() and role='admin');
+create function private.is_admin() returns boolean language sql stable security definer set search_path=public as $$
+  select exists(select 1 from public.moderators where user_id=(select auth.uid()) and role='admin');
 $$;
-revoke all on function public.is_moderator(),public.is_admin() from public;
-grant execute on function public.is_moderator(),public.is_admin() to anon,authenticated;
+revoke all on function private.is_moderator(),private.is_admin() from public;
+grant execute on function private.is_moderator(),private.is_admin() to authenticated;
 
 create table public.examples (
   id uuid primary key,
@@ -37,8 +40,8 @@ create table public.examples (
   reviewed_at timestamptz,
   created_at timestamptz not null default now(),
   check(puppy_path is not null or adult_path is not null),
-  check(puppy_path is null or length(puppy_age) between 1 and 60),
-  check(adult_path is null or length(adult_age) between 1 and 60),
+  check(puppy_path is null or (puppy_age is not null and length(puppy_age) between 1 and 60)),
+  check(adult_path is null or (adult_age is not null and length(adult_age) between 1 and 60)),
   check(evidence <> 'verified' or test_path is not null),
   check(not mask or color_id in ('dy','sy','bs','at'))
 );
@@ -59,6 +62,9 @@ create table public.upload_limits (
   ip_hash text not null,
   created_at timestamptz not null default now()
 );
+create index review_history_example_id on public.review_history(example_id);
+create index review_history_actor_id on public.review_history(actor_id);
+create index examples_reviewed_by on public.examples(reviewed_by);
 create index upload_limits_ip_time on public.upload_limits(ip_hash,created_at);
 
 alter table public.examples enable row level security;
@@ -71,12 +77,12 @@ revoke all on public.examples, public.moderators, public.review_history, public.
 grant select(id,color_id,mask,dog_name,owner_name,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at,status) on public.examples to anon;
 grant select on public.examples, public.moderators, public.review_history to authenticated;
 create policy public_approved_examples on public.examples for select to anon using(status='approved');
-create policy moderator_examples on public.examples for select to authenticated using(public.is_moderator());
-create policy moderator_own_role on public.moderators for select to authenticated using(user_id=auth.uid() or public.is_admin());
-create policy moderator_history on public.review_history for select to authenticated using(public.is_moderator());
+create policy moderator_examples on public.examples for select to authenticated using((select private.is_moderator()));
+create policy moderator_own_role on public.moderators for select to authenticated using(user_id=(select auth.uid()) or (select private.is_admin()));
+create policy moderator_history on public.review_history for select to authenticated using((select private.is_moderator()));
 
 -- Транзакционное ограничение загрузок. IP хранится только как salted hash.
-create function public.consume_upload_limit(p_hash text) returns boolean language plpgsql security definer set search_path=public as $$
+create function public.consume_upload_limit(p_hash text) returns boolean language plpgsql security invoker set search_path=public as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended(p_hash,0));
   delete from public.upload_limits where created_at < now()-interval '1 day';
@@ -91,7 +97,7 @@ grant execute on function public.consume_upload_limit(text) to service_role;
 
 -- Изменение записи и запись истории выполняются одной транзакцией.
 create function public.review_example(p_id uuid,p_actor uuid,p_action text,p_reason text,p_changes jsonb)
-returns void language plpgsql security definer set search_path=public as $$
+returns void language plpgsql security invoker set search_path=public as $$
 declare actor_email text; old_row public.examples;
 begin
   select email into actor_email from public.moderators where user_id=p_actor;
@@ -128,3 +134,6 @@ insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) v
 -- После создания первого пользователя в Authentication → Users:
 -- insert into public.moderators(user_id,email,role)
 -- select id,email,'admin' from auth.users where email='ВАШ_EMAIL';
+
+grant all on public.examples,public.moderators,public.review_history,public.upload_limits to service_role;
+grant usage,select on sequence public.review_history_id_seq to service_role;

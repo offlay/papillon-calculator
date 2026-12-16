@@ -1,4 +1,4 @@
-import {config} from './config.js';
+import {config} from './config.js?v=31';
 export const connected = Boolean(config.supabaseUrl && config.supabaseAnonKey);
 const base = config.supabaseUrl.replace(/\/$/,'');
 const sessionKey='palette-moderator-session';

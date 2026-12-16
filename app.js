@@ -1,5 +1,5 @@
 import {colors,loci,phenotype,phenotypeKey,phenotypeInfo,cross,crossByColor,possibleColors} from './genetics.js?v=22';
-import * as api from './api.js';
+import * as api from './api.js?v=31';
 
 const $=(selector,root=document)=>root.querySelector(selector);
 const $$=(selector,root=document)=>[...root.querySelectorAll(selector)];

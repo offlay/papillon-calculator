@@ -1,13 +1,13 @@
 // Supabase Edge Function. Service role остаётся только на сервере.
 const URL_BASE = Deno.env.get('SUPABASE_URL')!;
-const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-const ALLOWED = (Deno.env.get('ALLOWED_ORIGINS') || '').split(',').map(s=>s.trim()).filter(Boolean);
-const SALT = Deno.env.get('UPLOAD_RATE_SALT')!;
+const SERVICE_KEY = JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') || '{}')['default'] || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+const ALLOWED = (Deno.env.get('ALLOWED_ORIGINS') || 'https://offlay.github.io').split(',').map(s=>s.trim()).filter(Boolean);
+const SALT = Deno.env.get('UPLOAD_RATE_SALT') || SERVICE_KEY;
 const IDS = new Set(['dy','sy','bs','at','red','dominant-black','recessive-black']);
 const MASK_IDS = new Set(['dy','sy','bs','at']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 class RequestError extends Error { constructor(message:string, public status=400){super(message);} }
-const serviceHeaders = {apikey:SERVICE_KEY,Authorization:'Bearer '+SERVICE_KEY};
+const serviceHeaders = SERVICE_KEY.startsWith('sb_secret_') ? {apikey:SERVICE_KEY} : {apikey:SERVICE_KEY,Authorization:'Bearer '+SERVICE_KEY};
 async function service(path:string,options:RequestInit={}) {
   const response=await fetch(URL_BASE+path,{...options,headers:{...serviceHeaders,...options.headers}});
   if(!response.ok) { console.error('Supabase request failed',path.split('?')[0],response.status);throw new RequestError('Не удалось сохранить данные. Попробуйте ещё раз.',502); }
