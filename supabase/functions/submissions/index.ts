@@ -62,7 +62,11 @@ async function submit(req:Request){
   }
   if(!row.puppy_path&&!row.adult_path)throw new RequestError('Добавьте хотя бы одно фото.');
   const uploaded:Array<{bucket:string,path:string}>=[];
-  try{for(const f of files){await upload(f.bucket,f.path,f.file);uploaded.push(f);}await service('/rest/v1/examples',jsonPost(row));}
+  try{
+    const results=await Promise.allSettled(files.map(async f=>{await upload(f.bucket,f.path,f.file);uploaded.push(f);}));
+    const failed=results.find(result=>result.status==='rejected');if(failed&&failed.status==='rejected')throw failed.reason;
+    await service('/rest/v1/examples',jsonPost(row));
+  }
   catch(error){for(const f of uploaded)try{await remove(f.bucket,[f.path]);}catch{}throw error;}
   return {ok:true,id:row.id};
 }
@@ -100,19 +104,28 @@ async function moderation(req:Request){
     await service('/rest/v1/review_history',jsonPost({actor_id:mod.user_id,actor_email:mod.email,action:'remove-moderator',reason:target[0].email}));
     return {ok:true};
   }
+  if(data.action==='set-evidence'){
+    if(!['owner','verified'].includes(data.evidence))throw new RequestError('Выберите основание.');
+    await service('/rest/v1/rpc/set_example_evidence',jsonPost({p_id:data.id,p_actor:mod.user_id,p_evidence:data.evidence}));
+    return {ok:true};
+  }
   if(data.action==='history')return service('/rest/v1/review_history?select=actor_email,action,reason,created_at&example_id=eq.'+data.id+'&order=created_at.desc');
   const rows=await service('/rest/v1/examples?select=*&id=eq.'+data.id);if(!rows.length)throw new RequestError('Заявка не найдена.',404);const row=rows[0];
+  if(data.action==='preview-photos'){
+    const entries=await Promise.all(['puppy','adult'].filter(kind=>row[kind+'_path']).map(async kind=>[kind,await signed('incoming-photos',row[kind+'_path'])]));
+    return {urls:Object.fromEntries(entries)};
+  }
   if(data.action==='preview'){
     if(!['puppy','adult','test'].includes(data.kind))throw new RequestError('Неизвестный файл.');
     const path=row[data.kind+'_path'];if(!path)throw new RequestError('Файл не найден.',404);
     return {url:await signed(data.kind==='test'?'genetic-tests':'incoming-photos',path)};
   }
   if(!['approve','reject'].includes(data.action))throw new RequestError('Неизвестное действие.');
-  const reason=text(data.reason,1000,data.action==='reject');
+  const reason=text(data.reason,1000,false)||(data.action==='reject'?'Отклонено модератором':'');
   const color_id=text(data.color_id,30);if(!IDS.has(color_id))throw new RequestError('Неизвестный окрас.');
   const changes={color_id,mask:Boolean(data.mask)&&MASK_IDS.has(color_id),dog_name:text(data.dog_name,100),owner_name:text(data.owner_name,100),puppy_age:row.puppy_path?text(data.puppy_age,60):null,adult_age:row.adult_path?text(data.adult_age,60):null,verified:Boolean(data.verified)};
   const paths=[row.puppy_path,row.adult_path].filter(Boolean);
-  if(data.action==='approve')for(const path of paths){const response=await fetch(`${URL_BASE}/storage/v1/object/authenticated/incoming-photos/${objectPath(path)}`,{headers:serviceHeaders});if(!response.ok)throw new RequestError('Не удалось прочитать фото.',502);await upload('public-photos',path,await response.blob());}
+  if(data.action==='approve'&&row.status!=='approved')for(const path of paths){const response=await fetch(`${URL_BASE}/storage/v1/object/authenticated/incoming-photos/${objectPath(path)}`,{headers:serviceHeaders});if(!response.ok)throw new RequestError('Не удалось прочитать фото.',502);await upload('public-photos',path,await response.blob());}
   await service('/rest/v1/rpc/review_example',jsonPost({p_id:row.id,p_actor:mod.user_id,p_action:data.action,p_reason:reason,p_changes:changes}));
   if(data.action==='reject')await remove('public-photos',paths);
   return {ok:true};

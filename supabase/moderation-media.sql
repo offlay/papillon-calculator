@@ -50,3 +50,20 @@ create function public.complete_media_cleanup(p_id uuid) returns void language s
 $$;
 revoke all on function public.pending_media_cleanup(),public.complete_media_cleanup(uuid) from public,anon,authenticated;
 grant execute on function public.pending_media_cleanup(),public.complete_media_cleanup(uuid) to service_role;
+
+create function public.set_example_evidence(p_id uuid,p_actor uuid,p_evidence text)
+returns void language plpgsql security invoker set search_path=public as $$
+declare actor_email text; previous text;
+begin
+  select email into actor_email from public.moderators where user_id=p_actor;
+  if actor_email is null then raise exception 'Нет доступа к модерации'; end if;
+  if p_evidence not in ('owner','verified') then raise exception 'Неверное основание'; end if;
+  select evidence into previous from public.examples where id=p_id for update;
+  if not found then raise exception 'Пример не найден'; end if;
+  update public.examples set evidence=p_evidence,reviewed_by=p_actor,reviewed_at=now() where id=p_id;
+  insert into public.review_history(example_id,actor_id,actor_email,action,reason,changes)
+    values(p_id,p_actor,actor_email,'set-evidence','',jsonb_build_object('before',previous,'after',p_evidence));
+end;
+$$;
+revoke all on function public.set_example_evidence(uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.set_example_evidence(uuid,uuid,text) to service_role;

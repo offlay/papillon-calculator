@@ -120,3 +120,54 @@ test('Пользователь без роли не может менять ме
   for(const payload of [{action:'delete-media',id:uid,kind:'example'},{action:'cleanup'},{action:'approve',id:uid,verified:true}])assert.equal((await env.call(action(payload))).status,403);
   assert.ok(!env.calls.some(c=>c.url.includes('/rpc/')||c.url.includes('/storage/')));
 });
+
+test('Основание сохраняется отдельно без публикации и работы с файлами',async()=>{
+  let saved;
+  const env=setup((url,options)=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.endsWith('/rest/v1/rpc/set_example_evidence')){saved=JSON.parse(options.body);return response(null,204);}
+    throw new Error('Неожиданный запрос '+url);
+  });
+  for(const evidence of ['verified','owner']){assert.equal((await env.call(action({action:'set-evidence',id:uid,evidence}))).status,200);assert.equal(saved.p_evidence,evidence);}
+  assert.equal((await env.call(action({action:'set-evidence',id:uid,evidence:'invalid'}))).status,400);
+  assert.ok(!env.calls.some(c=>c.url.includes('review_example')||c.url.includes('/storage/')));
+});
+
+test('Отклонение не требует ввода причины',async()=>{
+  let reason;
+  const env=setup((url,options)=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.includes('/rest/v1/examples?'))return response([{id:uid,puppy_path:'example/puppy.jpg'}]);
+    if(url.endsWith('/rest/v1/rpc/review_example')){reason=JSON.parse(options.body).p_reason;return response(null,204);}
+    if(url.includes('/storage/v1/object/public-photos'))return response([]);
+    throw new Error('Неожиданный запрос '+url);
+  });
+  assert.equal((await env.call(action({action:'reject',id:uid,color_id:'dy',dog_name:'Тест',owner_name:'Тест',puppy_age:'3 месяца'}))).status,200);
+  assert.equal(reason,'Отклонено модератором');
+});
+
+test('Два фото получают ссылки за один запрос с одной проверкой роли',async()=>{
+  const env=setup(url=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.includes('/rest/v1/examples?'))return response([{id:uid,puppy_path:'qa/puppy.jpg',adult_path:'qa/adult.jpg'}]);
+    if(url.includes('/storage/v1/object/sign/'))return response({signedURL:'/object/sign/'+url.split('/sign/')[1]+'?token=temporary'});
+    throw new Error('Неожиданный запрос');
+  });
+  const result=await env.call(action({action:'preview-photos',id:uid}));assert.equal(result.status,200);
+  const data=await result.json();assert.ok(data.urls.puppy);assert.ok(data.urls.adult);
+  assert.equal(env.calls.filter(c=>c.url.endsWith('/auth/v1/user')).length,1);
+});
+
+test('Правка опубликованной карточки не копирует фотографии заново',async()=>{
+  const env=setup(url=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.includes('/rest/v1/examples?'))return response([{id:uid,status:'approved',puppy_path:'qa/puppy.jpg'}]);
+    if(url.endsWith('/rest/v1/rpc/review_example'))return response(null,204);
+    throw new Error('Неожиданный запрос '+url);
+  });
+  const result=await env.call(action({action:'approve',id:uid,color_id:'dy',dog_name:'Тест',owner_name:'Тест',puppy_age:'3 месяца',verified:true}));assert.equal(result.status,200);assert.ok(!env.calls.some(c=>c.url.includes('/storage/')));
+});

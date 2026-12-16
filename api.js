@@ -2,6 +2,7 @@ import {config} from './config.js?v=31';
 export const connected = Boolean(config.supabaseUrl && config.supabaseAnonKey);
 const base = config.supabaseUrl.replace(/\/$/,'');
 const sessionKey='palette-moderator-session';
+const photoLinks=new Map();
 export function getSession(){try{return JSON.parse(sessionStorage.getItem(sessionKey)||'null');}catch{return null;}}
 function saveSession(value){if(value)sessionStorage.setItem(sessionKey,JSON.stringify(value));else sessionStorage.removeItem(sessionKey);}
 async function request(path,options={},authenticated=false){
@@ -28,11 +29,18 @@ export async function login(email,password){
   session.expires_at=Date.now()/1000+session.expires_in;saveSession(session);
   try{await role();}catch(error){saveSession(null);throw error;}
 }
-export async function logout(){try{if(getSession())await request('/auth/v1/logout',{method:'POST'},true);}finally{saveSession(null);}}
+export async function logout(){photoLinks.clear();try{if(getSession())await request('/auth/v1/logout',{method:'POST'},true);}finally{saveSession(null);}}
 export async function role(){const session=getSession();if(!session)throw new Error('Сначала войдите.');const rows=await request('/rest/v1/moderators?select=role&user_id=eq.'+encodeURIComponent(session.user.id),{},true);if(!rows.length)throw new Error('У аккаунта нет доступа к модерации.');return rows[0].role;}
 export async function queue(status='pending'){return request('/rest/v1/examples?select=*&status=eq.'+status+'&order=created_at.asc&limit=100',{},true);}
 export async function moderate(action,id,extra={}){return request('/functions/v1/submissions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,...extra})},true);}
 export async function privateImage(id,kind){const data=await moderate('preview',id,{kind});return data.url;}
+export async function privatePhotos(row){
+  const key=JSON.stringify([row.id,row.puppy_path,row.adult_path]);
+  const cached=photoLinks.get(key);if(cached&&cached.expires>Date.now())return cached.promise;
+  const entry={expires:Date.now()+240000,promise:moderate('preview-photos',row.id).then(data=>data.urls)};
+  photoLinks.set(key,entry);
+  try{return await entry.promise;}catch(error){photoLinks.delete(key);throw error;}
+}
 export async function inviteModerator(email){return moderate('invite',null,{email,redirectTo:location.origin+location.pathname});}
 export async function listModerators(){return request('/rest/v1/moderators?select=user_id,email,role,created_at&order=created_at',{},true);}
 export async function removeModerator(id){return moderate('remove-moderator',id);}
