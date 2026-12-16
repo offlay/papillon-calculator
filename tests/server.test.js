@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {stripTypeScriptTypes} from 'node:module';
+
+const source=stripTypeScriptTypes(fs.readFileSync(new URL('../supabase/functions/submissions/index.ts',import.meta.url),'utf8'),{mode:'transform'});
+const origin='https://example.test';
+const uid='12345678-1234-4123-a123-123456789012';
+function setup(responder){
+  let handler;const calls=[];
+  const env={SUPABASE_URL:'https://database.test',SUPABASE_SERVICE_ROLE_KEY:'server-only',ALLOWED_ORIGINS:origin,UPLOAD_RATE_SALT:'test-salt'};
+  const context={Deno:{env:{get:key=>env[key]},serve:fn=>handler=fn},fetch:async(url,options={})=>{calls.push({url,options});return responder(url,options);},Request,Response,URL,FormData,File,Blob,Uint8Array,TextEncoder,crypto,console:{error(){}},JSON,Set,Error};
+  vm.runInNewContext(source,context);return {call:handler,calls};
+}
+const response=(data,status=200)=>new Response(data===null?null:JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+function action(data,auth=true){return new Request(origin,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(auth?{Authorization:'Bearer session'}:{})},body:JSON.stringify(data)});}
+function submission(valid=true){const data=new FormData();for(const [key,value] of Object.entries({color_id:'dy',mask:'1',dog_name:'Тест',owner_name:'Владелец',contact_email:'owner@example.test',consent:'on',puppy_age:'3 месяца',evidence:'verified'}))data.set(key,value);const bytes=new Uint8Array(30);if(valid)bytes.set([255,216,255]);data.set('puppy',new File([bytes],'photo.jpg',{type:'image/jpeg'}));return new Request(origin,{method:'POST',headers:{Origin:origin},body:data});}
+
+test('Неизвестный origin и отсутствие JWT не дают доступа к модерации',async()=>{
+  const env=setup(()=>{throw new Error('Не должно быть серверных запросов');});
+  const foreign=new Request('https://evil.test',{method:'POST',headers:{Origin:'https://evil.test','Content-Type':'application/json'},body:'{}'});
+  assert.equal((await env.call(foreign)).status,403);
+  assert.equal((await env.call(action({action:'invite'},false))).status,401);assert.equal(env.calls.length,0);
+});
+test('Авторизованный пользователь без роли не видит тест',async()=>{
+  const env=setup(url=>url.includes('/auth/v1/user')?response({id:uid}):response([]));
+  assert.equal((await env.call(action({action:'preview',id:uid,kind:'test'}))).status,403);
+  assert.equal(env.calls.length,2);
+});
+test('Публичная заявка сохраняется закрыто и не может сама назначить подтверждение',async()=>{
+  let inserted;
+  const env=setup((url,options)=>{
+    if(url.includes('consume_upload_limit'))return response(true);
+    if(url.includes('/storage/v1/object/incoming-photos/'))return response({Key:'ok'});
+    if(url.endsWith('/rest/v1/examples')){inserted=JSON.parse(options.body);return response(null,201);}
+    throw new Error('Неожиданный путь '+url);
+  });
+  const result=await env.call(submission());assert.equal(result.status,200);assert.equal((await result.json()).ok,true);
+  assert.equal(inserted.status,'pending');assert.equal(inserted.evidence,'owner');assert.equal(inserted.mask,true);
+  assert.ok(inserted.puppy_path);assert.ok(!env.calls.some(c=>c.url.includes('public-photos')));
+});
+test('Проверка сигнатуры блокирует поддельную картинку до загрузки в хранилище',async()=>{
+  const env=setup(url=>{assert.ok(url.includes('consume_upload_limit'));return response(true);});
+  assert.equal((await env.call(submission(false))).status,400);assert.equal(env.calls.length,1);
+});
+test('Лимит отправок применяется на сервере',async()=>{
+  const env=setup(()=>response(false));assert.equal((await env.call(submission())).status,429);assert.equal(env.calls.length,1);
+});
+test('Модератор получает ограниченную по времени ссылку на тест и не приглашает коллег',async()=>{
+  let expires;
+  const env=setup((url,options)=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'moderator@example.test',role:'moderator'}]);
+    if(url.includes('/rest/v1/examples?'))return response([{id:uid,test_path:uid+'/test.pdf'}]);
+    if(url.includes('/storage/v1/object/sign/genetic-tests/')){expires=JSON.parse(options.body).expiresIn;return response({signedURL:'/object/sign/genetic-tests/test?token=temporary'});}
+    throw new Error('Неожиданный запрос');
+  });
+  const preview=await env.call(action({action:'preview',id:uid,kind:'test'}));assert.equal(preview.status,200);assert.equal(expires,300);assert.match((await preview.json()).url,/storage\/v1\/object\/sign\/genetic-tests/);
+  assert.equal((await env.call(action({action:'invite',email:'new@example.test'}))).status,403);
+});
+test('При ошибке базы загруженное фото удаляется, ложного успеха нет',async()=>{
+  let removed=false;
+  const env=setup((url,options)=>{
+    if(url.includes('consume_upload_limit'))return response(true);
+    if(url.includes('/storage/v1/object/incoming-photos/')&&options.method==='POST')return response({Key:'ok'});
+    if(url.endsWith('/rest/v1/examples'))return response({message:'database down'},500);
+    if(url.endsWith('/storage/v1/object/incoming-photos')&&options.method==='DELETE'){removed=true;return response([]);}
+    throw new Error('Неожиданный запрос');
+  });
+  assert.equal((await env.call(submission())).status,502);assert.equal(removed,true);
+});
