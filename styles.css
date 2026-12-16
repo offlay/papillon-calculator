@@ -158,3 +158,7 @@ body:has(dialog[open]){overflow:hidden}
 .dialog-header .dialog-close{border:0;border-radius:0;background:transparent;box-shadow:none;flex:0 0 44px;width:44px;height:44px;-webkit-appearance:none;appearance:none;outline:none}
 .dialog-header .dialog-close:focus-visible{outline:2px solid var(--gold);outline-offset:1px;border-radius:6px}
 .dialog-header .dialog-close svg{width:20px;height:20px}
+
+.photo-credit,.photo-card .photo-credit{margin:0;padding:10px 16px;font-size:.8rem;line-height:1.4;color:var(--muted);overflow-wrap:anywhere;background:white}
+
+.photo-frame{background:var(--paper)}.photo-load-error{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;font-size:.85rem;background:var(--paper)}

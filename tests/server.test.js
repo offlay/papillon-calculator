@@ -15,7 +15,7 @@ function setup(responder){
 }
 const response=(data,status=200)=>new Response(data===null?null:JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 function action(data,auth=true){return new Request(origin,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(auth?{Authorization:'Bearer session'}:{})},body:JSON.stringify(data)});}
-function submission(valid=true){const data=new FormData();for(const [key,value] of Object.entries({color_id:'dy',mask:'1',dog_name:'Тест',owner_name:'Владелец',contact_email:'owner@example.test',consent:'on',puppy_age:'3 месяца',evidence:'verified'}))data.set(key,value);const bytes=new Uint8Array(30);if(valid)bytes.set([255,216,255]);data.set('puppy',new File([bytes],'photo.jpg',{type:'image/jpeg'}));return new Request(origin,{method:'POST',headers:{Origin:origin},body:data});}
+function submission(valid=true,credit){const data=new FormData();for(const [key,value] of Object.entries({color_id:'dy',mask:'1',dog_name:'Тест',owner_name:'Владелец',contact_email:'owner@example.test',consent:'on',puppy_age:'3 месяца',evidence:'verified'}))data.set(key,value);if(credit!==undefined)data.set('photo_credit',credit);const bytes=new Uint8Array(30);if(valid)bytes.set([255,216,255]);data.set('puppy',new File([bytes],'photo.jpg',{type:'image/jpeg'}));return new Request(origin,{method:'POST',headers:{Origin:origin},body:data});}
 
 test('Неизвестный origin и отсутствие JWT не дают доступа к модерации',async()=>{
   const env=setup(()=>{throw new Error('Не должно быть серверных запросов');});
@@ -170,4 +170,18 @@ test('Правка опубликованной карточки не копир
     throw new Error('Неожиданный запрос '+url);
   });
   const result=await env.call(action({action:'approve',id:uid,color_id:'dy',dog_name:'Тест',owner_name:'Тест',puppy_age:'3 месяца',verified:true}));assert.equal(result.status,200);assert.ok(!env.calls.some(c=>c.url.includes('/storage/')));
+});
+
+test('Авторство фото необязательно, обрезается по краям и ограничено длиной',async()=>{
+  let inserted;
+  const env=setup((url,options)=>{
+    if(url.includes('consume_upload_limit'))return response(true);
+    if(url.includes('/storage/v1/object/incoming-photos/'))return response({Key:'ok'});
+    if(url.endsWith('/rest/v1/examples')){inserted=JSON.parse(options.body);return response(null,201);}
+    throw new Error('Неожиданный путь');
+  });
+  assert.equal((await env.call(submission(true,'  Фото: Анна / питомник  '))).status,200);
+  assert.equal(inserted.photo_credit,'Фото: Анна / питомник');
+  assert.equal((await env.call(submission(true,''))).status,200);assert.equal(inserted.photo_credit,'');
+  assert.equal((await env.call(submission(true,'x'.repeat(151)))).status,400);
 });

@@ -21,7 +21,7 @@ async function request(path,options={},authenticated=false){
   if(!response.ok)throw new Error(data?.error || data?.msg || data?.message || 'Не удалось выполнить запрос. Попробуйте ещё раз.');
   return data;
 }
-export async function gallery(){if(!connected)return [];return request('/rest/v1/examples?select=id,color_id,mask,dog_name,owner_name,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at&status=eq.approved&order=created_at.desc&limit=200');}
+export async function gallery(){if(!connected)return [];return request('/rest/v1/examples?select=id,color_id,mask,dog_name,owner_name,photo_credit,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at&status=eq.approved&order=created_at.desc&limit=200');}
 export function publicImage(path){return base+'/storage/v1/object/public/public-photos/'+path.split('/').map(encodeURIComponent).join('/');}
 export async function submitExample(formData){return request('/functions/v1/submissions',{method:'POST',body:formData});}
 export async function login(email,password){

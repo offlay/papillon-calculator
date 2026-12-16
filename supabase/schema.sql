@@ -25,6 +25,7 @@ create table public.examples (
   mask boolean not null default false,
   dog_name text not null check(length(dog_name) between 1 and 100),
   owner_name text not null check(length(owner_name) between 1 and 100),
+  photo_credit text check(length(photo_credit)<=150),
   puppy_path text,
   puppy_age text,
   adult_path text,
@@ -73,7 +74,7 @@ alter table public.upload_limits enable row level security;
 
 -- У anon нет разрешения SELECT на email, тест, комментарий и другие закрытые столбцы.
 revoke all on public.examples, public.moderators, public.review_history, public.upload_limits from anon,authenticated;
-grant select(id,color_id,mask,dog_name,owner_name,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at,status) on public.examples to anon;
+grant select(id,color_id,mask,dog_name,owner_name,photo_credit,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at,status) on public.examples to anon;
 grant select on public.examples, public.moderators, public.review_history to authenticated;
 create policy public_approved_examples on public.examples for select to anon using(status='approved');
 create policy moderator_examples on public.examples for select to authenticated using((select private.is_moderator()));
@@ -111,6 +112,7 @@ begin
     mask=coalesce((p_changes->>'mask')::boolean,mask),
     dog_name=coalesce(p_changes->>'dog_name',dog_name),
     owner_name=coalesce(p_changes->>'owner_name',owner_name),
+    photo_credit=case when p_changes ? 'photo_credit' then nullif(trim(p_changes->>'photo_credit'),'') else photo_credit end,
     puppy_age=coalesce(p_changes->>'puppy_age',puppy_age),
     adult_age=coalesce(p_changes->>'adult_age',adult_age),
     evidence=case when p_action='approve' and (p_changes->>'verified')::boolean then 'verified' else 'owner' end,
