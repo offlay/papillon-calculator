@@ -1,7 +1,9 @@
+import {withTimeout} from './runtime.js?v=55';
+import {loadPhotoBlob} from './photo-loader.js?v=55';
 import {storageSummary,storageBytes} from './storage-usage.js?v=51';
 import {articles} from './articles.js?v=50';
 import {colors,loci,phenotype,phenotypeKey,phenotypeInfo,cross,crossByColor,possibleColors} from './genetics.js?v=22';
-import * as api from './api.js?v=54';
+import * as api from './api.js?v=55';
 
 const $=(selector,root=document)=>root.querySelector(selector);
 const $$=(selector,root=document)=>[...root.querySelectorAll(selector)];
@@ -29,7 +31,7 @@ function article(id){
   $('#article-photos').className='';photoPager($('#article-photos'),{color:id});
 }
 function emptyGallery(){return `<div class="empty-state">${image('placeholder')}<h3>Здесь появятся реальные примеры</h3><p>Пока опубликованных фотографий нет. Можно предложить фото щенка, взрослой собаки или оба снимка.</p><a class="button button-small button-outline" href="#/submit">Предложить первый пример</a></div>`;}
-function photoPair(row,urls=null,full=false){const pics=[['puppy','Щенок'],['adult','Взрослая собака']].filter(([kind])=>row[kind+'_path']);return `<div class="photo-pair ${pics.length===1?'single':''}">${pics.map(([kind,label])=>`<figure class="photo-frame"><img src="${escapeHTML(urls?.[kind]||api.publicImage((!full&&row[kind+'_preview_path'])||row[kind+'_path']))}" alt="${escapeHTML(row.dog_name)}, ${label.toLowerCase()}" loading="eager" decoding="async" data-photo-id="${row.id}" data-kind="${kind}" data-private="${urls?'1':'0'}"><div class="photo-load-error" role="status" hidden><span>Фото ещё не загрузилось.</span><button class="button button-small button-outline retry-photo" type="button">Повторить загрузку</button></div><figcaption>${label} · ${escapeHTML(row[kind+'_age'])}</figcaption></figure>`).join('')}</div>${row.photo_credit?`<p class="photo-credit">Автор фото / питомник: ${escapeHTML(row.photo_credit)}</p>`:''}`;}
+function photoPair(row,urls=null,full=false){const pics=[['puppy','Щенок'],['adult','Взрослая собака']].filter(([kind])=>row[kind+'_path']);return `<div class="photo-pair ${pics.length===1?'single':''}">${pics.map(([kind,label])=>`<figure class="photo-frame"><img data-image-src="${escapeHTML(urls?.[kind]||api.publicImage((!full&&row[kind+'_preview_path'])||row[kind+'_path']))}" alt="${escapeHTML(row.dog_name)}, ${label.toLowerCase()}" loading="eager" decoding="async" data-photo-id="${row.id}" data-kind="${kind}" data-private="${urls?'1':'0'}"><div class="photo-load-error" role="status"><span>Загружаем фото…</span><button class="button button-small button-outline retry-photo" type="button" hidden>Повторить загрузку</button></div><figcaption>${label} · ${escapeHTML(row[kind+'_age'])}</figcaption></figure>`).join('')}</div>${row.photo_credit?`<p class="photo-credit">Автор фото / питомник: ${escapeHTML(row.photo_credit)}</p>`:''}`;}
 function renderPhotos(target,rows,append=false){
   if(!append)target.innerHTML=rows.length?'<div class="gallery-grid"></div>':'<div class="empty-state"><h3>По этим условиям ничего не найдено</h3><p>Попробуйте выбрать другой окрас или изменить фильтры.</p></div>';
   const grid=$('.gallery-grid',target);if(!grid)return;
@@ -216,32 +218,35 @@ function route(){
 $('.dialog-close').addEventListener('click',()=>$('#photo-dialog').close());
 $('#photo-dialog').addEventListener('click',e=>{if(e.target===$('#photo-dialog')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close();}});
 $('.skip-link').addEventListener('click',event=>{event.preventDefault();main.focus();main.scrollIntoView({block:'start'});});
-const photoTimers=new WeakMap();
-function photoStatus(img,failed=false){
-  clearTimeout(photoTimers.get(img));const frame=img.closest('.photo-frame');if(!frame)return;
-  const message=frame.querySelector('.photo-load-error');message.hidden=!failed;
-  if(failed){message.querySelector('span').textContent='Фото не загрузилось. Попробуйте ещё раз.';img.style.visibility='hidden';}
-  else img.style.visibility='';
-}
+const photoStates=new WeakMap(),photoQueue=[];let photosActive=0;
+function photoMessage(img,text,failed=false){const frame=img.closest('.photo-frame');if(!frame)return;const message=frame.querySelector('.photo-load-error');message.hidden=!text;message.querySelector('span').textContent=text||'';message.querySelector('button').hidden=!failed;img.style.visibility=text?'hidden':'';}
+function disposePhoto(img){const state=photoStates.get(img);if(!state)return;state.controller?.abort();if(state.url)URL.revokeObjectURL(state.url);photoStates.delete(img);}
 function watchPhoto(img){
-  if(!img.closest('.photo-frame'))return;
-  if(img.complete&&img.naturalWidth){photoStatus(img);return;}
-  clearTimeout(photoTimers.get(img));photoTimers.set(img,setTimeout(()=>{if(img.isConnected&&(!img.complete||!img.naturalWidth))photoStatus(img,true);},20000));
+ if(!img.dataset.imageSrc||photoStates.has(img))return;
+ const state={controller:null,url:null};photoStates.set(img,state);photoQueue.push({img,state});pumpPhotos();
+}
+function pumpPhotos(){
+ while(photosActive<3&&photoQueue.length){
+  const item=photoQueue.shift();if(!item.img.isConnected||photoStates.get(item.img)!==item.state)continue;
+  photosActive++;showPhoto(item.img,item.state).finally(()=>{photosActive--;pumpPhotos();});
+ }
+}
+async function showPhoto(img,state){
+ try{
+  photoMessage(img,'Загружаем фото…');state.controller=new AbortController();
+  const blob=await loadPhotoBlob(img.dataset.imageSrc,{signal:state.controller.signal,refresh:img.dataset.private==='1'?()=>api.privateImage(img.dataset.photoId,img.dataset.kind):null});
+  if(!img.isConnected||photoStates.get(img)!==state)return;
+  state.url=URL.createObjectURL(blob);const decoded=new Image();
+  await withTimeout(new Promise((resolve,reject)=>{decoded.onload=resolve;decoded.onerror=()=>reject(new Error('Не удалось показать фото.'));decoded.src=state.url;}),10000,'Не удалось показать фото.');
+  if(img.isConnected&&photoStates.get(img)===state){img.src=state.url;photoMessage(img,'');}
+ }catch(error){if(img.isConnected&&photoStates.get(img)===state)photoMessage(img,'Фото не загрузилось. Попробуйте ещё раз.',true);}
+
 }
 new MutationObserver(changes=>changes.forEach(change=>{
-  for(const node of change.addedNodes)if(node.nodeType===1){if(node.matches('img'))watchPhoto(node);node.querySelectorAll('img').forEach(watchPhoto);}
-  for(const node of change.removedNodes)if(node.nodeType===1){if(node.matches('img'))clearTimeout(photoTimers.get(node));node.querySelectorAll('img').forEach(img=>clearTimeout(photoTimers.get(img)));}
+ for(const node of change.addedNodes)if(node.nodeType===1){if(node.matches('img'))watchPhoto(node);node.querySelectorAll('img').forEach(watchPhoto);}
+ for(const node of change.removedNodes)if(node.nodeType===1){if(node.matches('img'))disposePhoto(node);node.querySelectorAll('img').forEach(disposePhoto);}
 })).observe(document.body,{childList:true,subtree:true});
-document.addEventListener('error',event=>{const img=event.target;if(!(img instanceof HTMLImageElement)||!img.closest('.photo-frame'))return;photoStatus(img,true);},true);
-document.addEventListener('load',event=>{const img=event.target;if(img instanceof HTMLImageElement&&img.closest('.photo-frame'))photoStatus(img);},true);
-document.addEventListener('click',async event=>{
-  const button=event.target.closest?.('.retry-photo');if(!button)return;
-  const frame=button.closest('.photo-frame'),img=frame.querySelector('img');button.disabled=true;
-  try{
-    const source=img.dataset.private==='1'?await api.privateImage(img.dataset.photoId,img.dataset.kind):img.src;
-    const url=new URL(source);if(img.dataset.private!=='1')url.searchParams.set('retry',Date.now());
-    frame.querySelector('.photo-load-error').hidden=true;img.src=url.href;watchPhoto(img);
-  }catch(error){photoStatus(img,true);frame.querySelector('.photo-load-error span').textContent=error.message;}
-  finally{button.disabled=false;}
+document.addEventListener('click',event=>{
+ const button=event.target.closest?.('.retry-photo');if(!button)return;const img=button.closest('.photo-frame').querySelector('img');disposePhoto(img);watchPhoto(img);
 });
 api.consumeAuthCallback();window.addEventListener('hashchange',route);route();
