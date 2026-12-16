@@ -70,3 +70,53 @@ test('При ошибке базы загруженное фото удаляе�
   });
   assert.equal((await env.call(submission())).status,502);assert.equal(removed,true);
 });
+
+test('Модератор вручную подтверждает генетический тест без приложенного файла',async()=>{
+  let verified;
+  const env=setup((url,options)=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.includes('/rest/v1/examples?'))return response([{id:uid,puppy_path:'example/puppy.jpg',puppy_age:'3 месяца',test_path:null}]);
+    if(url.includes('/storage/v1/object/authenticated/'))return new Response(new Blob(['photo'],{type:'image/jpeg'}));
+    if(url.includes('/storage/v1/object/public-photos/'))return response({Key:'ok'});
+    if(url.endsWith('/rest/v1/rpc/review_example')){verified=JSON.parse(options.body).p_changes.verified;return response(null,204);}
+    throw new Error('Неожиданный запрос '+url);
+  });
+  const data={action:'approve',id:uid,color_id:'dy',dog_name:'Тест',owner_name:'Владелец',puppy_age:'3 месяца',verified:true};
+  assert.equal((await env.call(action(data))).status,200);assert.equal(verified,true);
+  assert.equal((await env.call(action({...data,verified:false}))).status,200);assert.equal(verified,false);
+});
+
+test('Удаление примера очищает обе копии фотографий и закрытый тест',async()=>{
+  let removed=false;const buckets=[];
+  const env=setup((url,options)=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.endsWith('/rest/v1/rpc/delete_example_media'))return response(null,204);
+    if(url.endsWith('/rest/v1/rpc/pending_media_cleanup'))return response(removed?[]:[{id:uid,files:{'public-photos':['a.jpg'],'incoming-photos':['a.jpg'],'genetic-tests':['t.pdf']}}]);
+    if(url.includes('/storage/v1/object/')&&options.method==='DELETE'){buckets.push(url.split('/').at(-1));return response([]);}
+    if(url.endsWith('/rest/v1/rpc/complete_media_cleanup')){removed=true;return response(null,204);}
+    throw new Error('Неожиданный запрос '+url);
+  });
+  const result=await env.call(action({action:'delete-media',id:uid,kind:'example'}));assert.equal(result.status,200);assert.deepEqual(await result.json(),{ok:true,cleanupPending:false});assert.deepEqual(buckets,['public-photos','incoming-photos','genetic-tests']);
+});
+
+test('Сбой удаления файлов сохраняет задание для повторной очистки',async()=>{
+  let completed=false;
+  const env=setup(url=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+    if(url.endsWith('/rest/v1/rpc/delete_example_media'))return response(null,204);
+    if(url.endsWith('/rest/v1/rpc/pending_media_cleanup'))return response([{id:uid,files:{'public-photos':['a.jpg']}}]);
+    if(url.includes('/storage/v1/object/'))return response({},503);
+    if(url.endsWith('/rest/v1/rpc/complete_media_cleanup')){completed=true;return response(null,204);}
+    throw new Error('Неожиданный запрос');
+  });
+  const result=await env.call(action({action:'delete-media',id:uid,kind:'puppy'}));assert.equal((await result.json()).cleanupPending,true);assert.equal(completed,false);
+});
+
+test('Пользователь без роли не может менять метки или удалять файлы',async()=>{
+  const env=setup(url=>url.endsWith('/auth/v1/user')?response({id:uid}):response([]));
+  for(const payload of [{action:'delete-media',id:uid,kind:'example'},{action:'cleanup'},{action:'approve',id:uid,verified:true}])assert.equal((await env.call(action(payload))).status,403);
+  assert.ok(!env.calls.some(c=>c.url.includes('/rpc/')||c.url.includes('/storage/')));
+});

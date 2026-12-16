@@ -42,7 +42,6 @@ create table public.examples (
   check(puppy_path is not null or adult_path is not null),
   check(puppy_path is null or (puppy_age is not null and length(puppy_age) between 1 and 60)),
   check(adult_path is null or (adult_age is not null and length(adult_age) between 1 and 60)),
-  check(evidence <> 'verified' or test_path is not null),
   check(not mask or color_id in ('dy','sy','bs','at'))
 );
 create index examples_status_created on public.examples(status,created_at);
@@ -50,7 +49,7 @@ create index examples_color on public.examples(color_id) where status='approved'
 
 create table public.review_history (
   id bigint generated always as identity primary key,
-  example_id uuid references public.examples(id) on delete cascade,
+  example_id uuid references public.examples(id) on delete set null,
   actor_id uuid references auth.users(id),
   actor_email text not null,
   action text not null,
@@ -114,7 +113,7 @@ begin
     owner_name=coalesce(p_changes->>'owner_name',owner_name),
     puppy_age=coalesce(p_changes->>'puppy_age',puppy_age),
     adult_age=coalesce(p_changes->>'adult_age',adult_age),
-    evidence=case when p_action='approve' and (p_changes->>'verified')::boolean and test_path is not null then 'verified' else 'owner' end,
+    evidence=case when p_action='approve' and (p_changes->>'verified')::boolean then 'verified' else 'owner' end,
     reviewed_by=p_actor,reviewed_at=now()
     where id=p_id;
   insert into public.review_history(example_id,actor_id,actor_email,action,reason,changes)

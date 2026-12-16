@@ -66,8 +66,22 @@ async function submit(req:Request){
   catch(error){for(const f of uploaded)try{await remove(f.bucket,[f.path]);}catch{}throw error;}
   return {ok:true,id:row.id};
 }
+async function cleanupMedia(){
+  const jobs=await service('/rest/v1/rpc/pending_media_cleanup',jsonPost({}));let pending=0;
+  for(const job of jobs){
+    try{for(const [bucket,paths] of Object.entries(job.files))await remove(bucket,paths as string[]);await service('/rest/v1/rpc/complete_media_cleanup',jsonPost({p_id:job.id}));}
+    catch{pending++;}
+  }
+  const remaining=await service('/rest/v1/rpc/pending_media_cleanup',jsonPost({}));return {pending:remaining.length};
+}
 async function moderation(req:Request){
   const mod=await actor(req);const data=await req.json();
+  if(data.action==='cleanup')return cleanupMedia();
+  if(data.action==='delete-media'){
+    if(!uuid.test(data.id||'')||!['puppy','adult','example'].includes(data.kind))throw new RequestError('Неверный запрос удаления.');
+    await service('/rest/v1/rpc/delete_example_media',jsonPost({p_id:data.id,p_actor:mod.user_id,p_kind:data.kind}));
+    const result=await cleanupMedia();return {ok:true,cleanupPending:result.pending>0};
+  }
   if(data.action==='invite'){
     if(mod.role!=='admin')throw new RequestError('Только для администратора.',403);
     const email=text(data.email,254).toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new RequestError('Проверьте email.');
@@ -96,7 +110,7 @@ async function moderation(req:Request){
   if(!['approve','reject'].includes(data.action))throw new RequestError('Неизвестное действие.');
   const reason=text(data.reason,1000,data.action==='reject');
   const color_id=text(data.color_id,30);if(!IDS.has(color_id))throw new RequestError('Неизвестный окрас.');
-  const changes={color_id,mask:Boolean(data.mask)&&MASK_IDS.has(color_id),dog_name:text(data.dog_name,100),owner_name:text(data.owner_name,100),puppy_age:row.puppy_path?text(data.puppy_age,60):null,adult_age:row.adult_path?text(data.adult_age,60):null,verified:Boolean(data.verified)&&Boolean(row.test_path)};
+  const changes={color_id,mask:Boolean(data.mask)&&MASK_IDS.has(color_id),dog_name:text(data.dog_name,100),owner_name:text(data.owner_name,100),puppy_age:row.puppy_path?text(data.puppy_age,60):null,adult_age:row.adult_path?text(data.adult_age,60):null,verified:Boolean(data.verified)};
   const paths=[row.puppy_path,row.adult_path].filter(Boolean);
   if(data.action==='approve')for(const path of paths){const response=await fetch(`${URL_BASE}/storage/v1/object/authenticated/incoming-photos/${objectPath(path)}`,{headers:serviceHeaders});if(!response.ok)throw new RequestError('Не удалось прочитать фото.',502);await upload('public-photos',path,await response.blob());}
   await service('/rest/v1/rpc/review_example',jsonPost({p_id:row.id,p_actor:mod.user_id,p_action:data.action,p_reason:reason,p_changes:changes}));
