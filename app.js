@@ -1,4 +1,4 @@
-import {articles} from './articles.js?v=44';
+import {articles} from './articles.js?v=45';
 import {colors,loci,phenotype,phenotypeKey,phenotypeInfo,cross,crossByColor,possibleColors} from './genetics.js?v=22';
 import * as api from './api.js?v=41';
 
