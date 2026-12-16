@@ -1,29 +1,38 @@
+import {withTimeout,fetchJSON} from './runtime.js?v=54';
 import {config} from './config.js?v=31';
 export const connected = Boolean(config.supabaseUrl && config.supabaseAnonKey);
 const base = config.supabaseUrl.replace(/\/$/,'');
 const sessionKey='palette-moderator-session';
 const photoLinks=new Map();
+let refreshPromise=null;
 export function getSession(){try{return JSON.parse(sessionStorage.getItem(sessionKey)||'null');}catch{return null;}}
 function saveSession(value){if(value)sessionStorage.setItem(sessionKey,JSON.stringify(value));else sessionStorage.removeItem(sessionKey);}
 async function request(path,options={},authenticated=false){
   if(!connected)throw new Error('База ещё не подключена. Отправка станет доступна после настройки Supabase.');
   let session=getSession();
   if(authenticated && session && session.expires_at < Date.now()/1000+60){
-    const response=await fetch(base+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:config.supabaseAnonKey,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:session.refresh_token})});
-    if(!response.ok){saveSession(null);throw new Error('Сессия завершилась. Войдите снова.');}
-    session=await response.json();session.expires_at=Date.now()/1000+session.expires_in;saveSession(session);
+    if(!refreshPromise){
+      const refreshToken=session.refresh_token;
+      refreshPromise=(async()=>{
+        const {response,data}=await fetchJSON(base+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:config.supabaseAnonKey,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:refreshToken})});
+        if(!response.ok){if(getSession()?.refresh_token===refreshToken)saveSession(null);throw new Error('Сессия завершилась. Войдите снова.');}
+        data.expires_at=Date.now()/1000+data.expires_in;
+        if(getSession()?.refresh_token!==refreshToken)throw new Error('Сессия изменилась. Повторите действие.');
+        saveSession(data);return data;
+      })().finally(()=>{refreshPromise=null;});
+    }
+    session=await refreshPromise;
   }
   if(authenticated && !session)throw new Error('Войдите в аккаунт модератора.');
   const headers={apikey:config.supabaseAnonKey,...options.headers};
   if(authenticated)headers.Authorization='Bearer '+session.access_token;
-  const response=await fetch(base+path,{...options,headers});
-  const data=await response.json().catch(()=>null);
+  const {response,data}=await fetchJSON(base+path,{...options,headers});
   if(!response.ok)throw new Error(data?.error || data?.msg || data?.message || 'Не удалось выполнить запрос. Попробуйте ещё раз.');
   return data;
 }
 export async function gallery({offset=0,limit=13,color='',mask='',evidence='',age=''}={}){
   if(!connected)return [];
-  const query=new URLSearchParams({select:'id,color_id,mask,dog_name,owner_name,photo_credit,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at',status:'eq.approved',order:'created_at.desc,id.desc',offset:String(offset),limit:String(limit)});
+  const query=new URLSearchParams({select:'id,color_id,mask,dog_name,owner_name,photo_credit,puppy_path,puppy_preview_path,puppy_age,adult_path,adult_preview_path,adult_age,evidence,created_at',status:'eq.approved',order:'created_at.desc,id.desc',offset:String(offset),limit:String(limit)});
   if(color)query.set('color_id','eq.'+color);
   if(mask!=='')query.set('mask','eq.'+(mask==='1'));
   if(evidence)query.set('evidence','eq.'+evidence);
@@ -40,7 +49,11 @@ export async function login(email,password){
 }
 export async function logout(){photoLinks.clear();try{if(getSession())await request('/auth/v1/logout',{method:'POST'},true);}finally{saveSession(null);}}
 export async function role(){const session=getSession();if(!session)throw new Error('Сначала войдите.');const rows=await request('/rest/v1/moderators?select=role&user_id=eq.'+encodeURIComponent(session.user.id),{},true);if(!rows.length)throw new Error('У аккаунта нет доступа к модерации.');return rows[0].role;}
-export async function queue(status='pending'){return request('/rest/v1/examples?select=*&status=eq.'+status+'&order=created_at.asc&limit=100',{},true);}
+export async function queue(status='pending',{offset=0,search=''}={}){
+ const query=new URLSearchParams({select:'*',status:'eq.'+status,order:'created_at.desc,id.desc',limit:'13',offset:String(offset)});
+ if(search.trim())query.set('dog_name','ilike.*'+search.trim().replace(/[*%_\\]/g,'')+'*');
+ return request('/rest/v1/examples?'+query,{},true);
+}
 export async function moderate(action,id,extra={}){return request('/functions/v1/submissions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,...extra})},true);}
 export async function privateImage(id,kind){const data=await moderate('preview',id,{kind});return data.url;}
 export async function privatePhotos(row){
@@ -65,14 +78,16 @@ export async function compressPhoto(file){
   if(!file)return null;
   if(!['image/jpeg','image/png','image/webp'].includes(file.type))throw new Error('Для фото выберите JPG, PNG или WebP.');
   if(file.size>12*1024*1024)throw new Error('Фото должно быть не больше 12 МБ.');
-  const bitmap=await createImageBitmap(file);
+  const url=URL.createObjectURL(file),picture=new Image();
   try{
-    if(bitmap.width*bitmap.height>80_000_000)throw new Error('Изображение слишком большое. Уменьшите его перед загрузкой.');
-    const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
-    const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-    const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
+    await withTimeout(new Promise((resolve,reject)=>{picture.onload=resolve;picture.onerror=()=>reject(new Error('Не удалось прочитать фото. Попробуйте сохранить его в JPG и выбрать заново.'));picture.src=url;}),20000,'Подготовка фото заняла слишком много времени. Выберите другой снимок или сохраните его в JPG.');
+    if(picture.naturalWidth*picture.naturalHeight>40_000_000)throw new Error('Изображение слишком большое. Уменьшите его перед загрузкой.');
+    const scale=Math.min(1,1600/Math.max(picture.naturalWidth,picture.naturalHeight));
+    const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(picture.naturalWidth*scale));canvas.height=Math.max(1,Math.round(picture.naturalHeight*scale));
+    const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Браузер не смог подготовить фото.');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(picture,0,0,canvas.width,canvas.height);
+    const blob=await withTimeout(new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84)),20000,'Не удалось завершить подготовку фотографии. Выберите её заново.');
     if(!blob)throw new Error('Не удалось обработать фото.');
+    if(blob.size>3*1024*1024)throw new Error('После сжатия фото всё ещё слишком большое. Уменьшите его и попробуйте снова.');
     return new File([blob],'photo.jpg',{type:'image/jpeg'});
-  }finally{bitmap.close();}
+  }finally{picture.onload=null;picture.onerror=null;picture.src='';URL.revokeObjectURL(url);}
 }

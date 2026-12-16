@@ -1,21 +1,23 @@
+import jpeg from '../supabase/functions/submissions/vendor/jpeg-js/index.js';
+import {processPhoto} from '../supabase/functions/submissions/media.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
 
-const source=stripTypeScriptTypes(fs.readFileSync(new URL('../supabase/functions/submissions/index.ts',import.meta.url),'utf8'),{mode:'transform'});
+const source=stripTypeScriptTypes(fs.readFileSync(new URL('../supabase/functions/submissions/index.ts',import.meta.url),'utf8'),{mode:'transform'}).replace(/^import .*;$/gm,'');
 const origin='https://example.test';
 const uid='12345678-1234-4123-a123-123456789012';
 function setup(responder){
   let handler;const calls=[];
   const env={SUPABASE_URL:'https://database.test',SUPABASE_SERVICE_ROLE_KEY:'server-only',ALLOWED_ORIGINS:origin,UPLOAD_RATE_SALT:'test-salt'};
-  const context={Deno:{env:{get:key=>env[key]},serve:fn=>handler=fn},fetch:async(url,options={})=>{calls.push({url,options});return responder(url,options);},Request,Response,URL,FormData,File,Blob,Uint8Array,TextEncoder,crypto,console:{error(){}},JSON,Set,Error};
+  const context={Deno:{env:{get:key=>env[key]},serve:fn=>handler=fn},fetch:async(url,options={})=>{calls.push({url,options});if(url.endsWith('/rpc/start_media_review'))return response(uid);if(url.endsWith('/rpc/end_media_review')||url.endsWith('/rpc/prepare_public_photo_copy')||url.endsWith('/rpc/retry_public_photo_cleanup'))return response(null);return responder(url,options);},processPhoto,Request,Response,URL,FormData,File,Blob,Uint8Array,TextEncoder,crypto,console:{error(){}},JSON,Set,Error};
   vm.runInNewContext(source,context);return {call:handler,calls};
 }
 const response=(data,status=200)=>new Response(data===null?null:JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 function action(data,auth=true){return new Request(origin,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(auth?{Authorization:'Bearer session'}:{})},body:JSON.stringify(data)});}
-function submission(valid=true,credit){const data=new FormData();for(const [key,value] of Object.entries({color_id:'dy',mask:'1',dog_name:'Тест',owner_name:'Владелец',contact_email:'owner@example.test',consent:'on',puppy_age:'3 месяца',evidence:'verified'}))data.set(key,value);if(credit!==undefined)data.set('photo_credit',credit);const bytes=new Uint8Array(30);if(valid)bytes.set([255,216,255]);data.set('puppy',new File([bytes],'photo.jpg',{type:'image/jpeg'}));return new Request(origin,{method:'POST',headers:{Origin:origin},body:data});}
+function submission(valid=true,credit){const data=new FormData();for(const [key,value] of Object.entries({color_id:'dy',mask:'1',dog_name:'Тест',owner_name:'Владелец',contact_email:'owner@example.test',consent:'on',puppy_age:'3 месяца',evidence:'verified'}))data.set(key,value);if(credit!==undefined)data.set('photo_credit',credit);const bytes=valid?jpeg.encode({width:1,height:1,data:new Uint8Array([100,90,80,255])},80).data:new Uint8Array(30);data.set('puppy',new File([bytes],'photo.jpg',{type:'image/jpeg'}));return new Request(origin,{method:'POST',headers:{Origin:origin},body:data});}
 
 test('Неизвестный origin и отсутствие JWT не дают доступа к модерации',async()=>{
   const env=setup(()=>{throw new Error('Не должно быть серверных запросов');});
@@ -198,4 +200,36 @@ test('Размер хранилища виден только администр
   role='admin';const result=await env.call(action({action:'storage-usage'}));assert.equal(result.status,200);
   const data=await result.json();assert.equal(data.bytes,123);assert.equal(data.referenceBytes,1e9);assert.equal(rpcCalls,1);
   assert.equal((await env.call(action({action:'storage-usage'},false))).status,401);
+});
+
+test('Сбой публикации сохраняет задание очистки и освобождает карточку',async()=>{
+ const env=setup((url,options)=>{
+  if(url.endsWith('/auth/v1/user'))return response({id:uid});
+  if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'mod@example.test',role:'moderator'}]);
+  if(url.includes('/rest/v1/examples?'))return response([{id:uid,status:'pending',puppy_path:uid+'/puppy.jpg',puppy_age:'3 месяца'}]);
+  if(url.includes('/object/authenticated/'))return new Response(new Blob(['photo'],{type:'image/jpeg'}));
+  if(url.includes('/object/public-photos/')&&options.method==='POST')return response({});
+  if(url.endsWith('/rpc/review_example'))return response({message:'db failed'},500);
+  if(url.endsWith('/rpc/pending_media_cleanup'))return response([]);
+  throw new Error('Неожиданный запрос '+url);
+ });
+ assert.equal((await env.call(action({action:'approve',id:uid,color_id:'dy',dog_name:'Тест',owner_name:'Тест',puppy_age:'3 месяца'}))).status,502);
+ const names=env.calls.map(c=>c.url);
+ assert.ok(names.findIndex(u=>u.endsWith('/rpc/prepare_public_photo_copy'))<names.findIndex(u=>u.includes('/object/public-photos/')));
+ assert.ok(names.some(u=>u.endsWith('/rpc/retry_public_photo_cleanup')));assert.ok(names.some(u=>u.endsWith('/rpc/end_media_review')));
+});
+test('Пустой комментарий явно сохраняется пустой строкой',async()=>{
+ let saved;
+ const env=setup((url,options)=>{
+  if(url.includes('consume_upload_limit'))return response(true);
+  if(url.includes('/storage/'))return response({});
+  if(url.endsWith('/rest/v1/examples')){saved=JSON.parse(options.body);return response(null,201);}
+  throw new Error('Неожиданный запрос');
+ });
+ const data=await submission().formData();data.set('comment','');const req=new Request(origin,{method:'POST',headers:{Origin:origin},body:data});
+ assert.equal((await env.call(req)).status,200);assert.equal(saved.comment,'');assert.ok(saved.puppy_preview_path);
+});
+test('Фактический размер тела ограничен и без Content-Length',async()=>{
+ const env=setup(()=>response(true));const req=new Request(origin,{method:'POST',headers:{Origin:origin,'Content-Type':'multipart/form-data; boundary=x'},body:new Uint8Array(18*1024*1024)});
+ assert.equal(req.headers.get('content-length'),null);assert.equal((await env.call(req)).status,413);
 });
