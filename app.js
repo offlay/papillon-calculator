@@ -1,5 +1,5 @@
 import {colors,loci,phenotype,phenotypeKey,phenotypeInfo,cross,crossByColor,possibleColors} from './genetics.js?v=22';
-import * as api from './api.js?v=38';
+import * as api from './api.js?v=41';
 
 const $=(selector,root=document)=>root.querySelector(selector);
 const $$=(selector,root=document)=>[...root.querySelectorAll(selector)];
@@ -12,7 +12,7 @@ const breadcrumb=(label,parent=null)=>`<nav class="breadcrumb" aria-label="Хл�
 const notice=(text,type='')=>`<div class="notice ${type}">${text}</div>`;
 const formatPercent=n=>Number.isInteger(n)?String(n):n.toLocaleString('ru-RU',{maximumFractionDigits:2});
 let routeVersion=0;
-let galleryRows=[];
+const photoPages=new WeakMap();
 let cleanup=()=>{};
 const formMemory={genetic:{},simple:{}};
 
@@ -24,16 +24,56 @@ function colorList(){main.innerHTML=`<div class="container"><div class="page-top
 function article(id){
   const c=colors.find(c=>c.id===id);if(!c)return notFound();
   main.innerHTML=`<div class="container"><div class="page-top">${breadcrumb(c.title,{label:'Окрасы',href:'#/colors'})}</div><header class="article-header"><div><span class="eyebrow">${c.subtitle}</span><h1>${c.title}</h1></div><div class="article-image ${c.tone}">${image(c.image,c.title)}</div><p class="article-description">${c.description}</p></header><div class="article-layout section"><article class="article-content"><span class="eyebrow">Об окрасе</span><h2>Здесь будет подробная статья</h2><p class="muted">Материал ещё готовится. Иллюстрация и название уже доступны; разделы ниже появятся после подготовки текста.</p>${[['Как выглядит','Характерные особенности и отличия от похожих окрасов.'],['Как меняется с возрастом','На что обратить внимание на фотографиях щенка и взрослой собаки.'],['Как наследуется','Генетическая основа, скрытое носительство и примеры скрещиваний.']].map(([h,p])=>`<div class="article-placeholder"><h3>${h}</h3><p>${p}</p></div>`).join('')}</article><aside class="panel article-aside"><h3>Исследуйте дальше</h3><p class="muted">От внешнего окраса к возможному потомству.</p><a class="button button-small" href="#/calculator?color=${c.id}">Калькулятор по окрасам</a><a class="text-link" href="#/calculator/genetic">Генетический калькулятор</a>${c.id==='dy'||c.id==='red'?`<a class="text-link" href="#/color/${c.id==='dy'?'red':'dy'}">Другой тип бело-рыжего</a>`:''}</aside></div><section class="section"><div class="section-head"><div><h2>Фотопримеры</h2><p>Щенки и взрослые собаки с этим окрасом.</p></div><a class="text-link" href="#/submit?color=${c.id}">Предложить фото</a></div><div id="article-photos" class="loading">Загружаем примеры…</div></section></div>`;
-  const version=routeVersion;
-  api.gallery().then(rows=>{if(version!==routeVersion)return;galleryRows=rows;$('#article-photos').className='';renderPhotos($('#article-photos'),rows.filter(r=>r.color_id===id));}).catch(()=>{if(version===routeVersion)$('#article-photos').innerHTML=notice('Не удалось загрузить примеры. Попробуйте открыть страницу позже.','error');});
+  $('#article-photos').className='';photoPager($('#article-photos'),{color:id});
 }
 function emptyGallery(){return `<div class="empty-state">${image('placeholder')}<h3>Здесь появятся реальные примеры</h3><p>Пока опубликованных фотографий нет. Можно предложить фото щенка, взрослой собаки или оба снимка.</p><a class="button button-small button-outline" href="#/submit">Предложить первый пример</a></div>`;}
 function photoPair(row,urls=null){const pics=[['puppy','Щенок'],['adult','Взрослая собака']].filter(([kind])=>row[kind+'_path']);return `<div class="photo-pair ${pics.length===1?'single':''}">${pics.map(([kind,label])=>`<figure class="photo-frame"><img src="${escapeHTML(urls?.[kind]||api.publicImage(row[kind+'_path']))}" alt="${escapeHTML(row.dog_name)}, ${label.toLowerCase()}" loading="eager" decoding="sync"><div class="photo-load-error" role="status" hidden>Не удалось загрузить фото.<button class="button button-small button-outline retry-photo" type="button">Повторить загрузку</button></div><figcaption>${label} · ${escapeHTML(row[kind+'_age'])}</figcaption></figure>`).join('')}</div>${row.photo_credit?`<p class="photo-credit">Автор фото / питомник: ${escapeHTML(row.photo_credit)}</p>`:''}`;}
-function renderPhotos(target,rows){target.innerHTML=rows.length?`<div class="gallery-grid">${rows.map(row=>{const c=colors.find(c=>c.id===row.color_id);return `<article class="photo-card">${photoPair(row)}<div class="photo-card-copy"><span class="badge ${row.evidence==='verified'?'verified':''}">${row.evidence==='verified'?'Подтверждено генетическим тестом':'Со слов владельца'}</span><h3>${escapeHTML(row.dog_name)}</h3><p>Владелец: ${escapeHTML(row.owner_name)}</p><p>${c?.title||''}${row.mask?' · с маской':''}</p><button class="button button-small button-outline" data-photo-id="${row.id}">Рассмотреть фото</button></div></article>`;}).join('')}</div>`:emptyGallery();$$('[data-photo-id]',target).forEach(button=>button.addEventListener('click',()=>{const row=rows.find(r=>r.id===button.dataset.photoId);$('#photo-dialog-title').textContent=row.dog_name;$('#photo-dialog-body').innerHTML=photoPair(row)+`<p class="section-spacer">Владелец: ${escapeHTML(row.owner_name)}</p>`;$('#photo-dialog').showModal();}));}
+function renderPhotos(target,rows,append=false){
+  if(!append)target.innerHTML=rows.length?'<div class="gallery-grid"></div>':emptyGallery();
+  const grid=$('.gallery-grid',target);if(!grid)return;
+  grid.insertAdjacentHTML('beforeend',rows.map(row=>{const c=colors.find(c=>c.id===row.color_id);return `<article class="photo-card">${photoPair(row)}<div class="photo-card-copy"><span class="badge ${row.evidence==='verified'?'verified':''}">${row.evidence==='verified'?'Подтверждено генетическим тестом':'Со слов владельца'}</span><h3>${escapeHTML(row.dog_name)}</h3><p>Владелец: ${escapeHTML(row.owner_name)}</p><p>${c?.title||''}${row.mask?' · с маской':''}</p><button class="button button-small button-outline" data-photo-id="${row.id}">Рассмотреть фото</button></div></article>`;}).join(''));
+  $$('[data-photo-id]:not([data-bound])',target).forEach(button=>{
+    button.dataset.bound='1';button.addEventListener('click',()=>{
+      const row=rows.find(r=>r.id===button.dataset.photoId);if(!row)return;
+      $('#photo-dialog-title').textContent=row.dog_name;
+      $('#photo-dialog-body').innerHTML=photoPair(row)+`<p class="section-spacer">Владелец: ${escapeHTML(row.owner_name)}</p>`;
+      $('#photo-dialog').showModal();
+    });
+  });
+}
+function photoPager(target,filters={},onProgress=()=>{}){
+  const state={offset:0,busy:false,version:routeVersion};photoPages.set(target,state);
+  target.innerHTML='<div class="loading">Загружаем примеры…</div>';
+  async function next(){
+    if(state.busy)return;state.busy=true;
+    const button=$('.load-more',target);if(button){button.disabled=true;button.textContent='Загружаем…';}
+    try{
+      const batch=await api.gallery({...filters,offset:state.offset,limit:13});
+      if(state.version!==routeVersion||photoPages.get(target)!==state)return;
+      const rows=batch.slice(0,12),append=state.offset>0;
+      $('.photo-pagination',target)?.remove();renderPhotos(target,rows,append);state.offset+=rows.length;
+      onProgress(state.offset,batch.length>12);
+      if(batch.length>12){
+        target.insertAdjacentHTML('beforeend','<div class="photo-pagination"><button class="button button-outline load-more" type="button">Показать ещё</button></div>');
+        $('.load-more',target).addEventListener('click',next);
+      }
+    }catch(error){
+      if(state.version!==routeVersion||photoPages.get(target)!==state)return;
+      if(!state.offset)target.innerHTML='';
+      $('.photo-pagination',target)?.remove();
+      target.insertAdjacentHTML('beforeend','<div class="photo-pagination"><p role="status">Не удалось загрузить фото.</p><button class="button button-outline load-more" type="button">Повторить загрузку</button></div>');
+      $('.load-more',target).addEventListener('click',next);
+    }finally{state.busy=false;}
+  }
+  next();
+}
 function gallery(){main.innerHTML=`<div class="container"><div class="page-top">${breadcrumb('Фотобаза')}<span class="eyebrow">Реальные собаки, реальные окрасы</span><h1>От щенка — к взрослой собаке</h1><p>Смотрите, как выглядит окрас в разном возрасте. Фото публикуются после проверки модератором.</p></div><div class="filter-bar"><label>Окрас<select id="gallery-color"><option value="">Все окрасы</option>${colorOptions('',false)}</select></label><label>Маска<select id="gallery-mask"><option value="">Все варианты</option><option value="1">Есть</option><option value="0">Нет</option></select></label><label>Подтверждение<select id="gallery-evidence"><option value="">Все примеры</option><option value="verified">Генетический тест</option><option value="owner">Со слов владельца</option></select></label><label>Фотографии<select id="gallery-age"><option value="">Любой возраст</option><option value="puppy">Есть фото щенка</option><option value="adult">Есть фото взрослой</option><option value="both">Есть оба фото</option></select></label></div><div id="gallery-status" class="status-line" role="status"></div><section id="gallery-content" class="section loading">Загружаем примеры…</section></div>`;
-  const update=()=>{const color=$('#gallery-color').value,mask=$('#gallery-mask').value,evidence=$('#gallery-evidence').value,age=$('#gallery-age').value;const rows=galleryRows.filter(r=>(!color||r.color_id===color)&&(mask===''||r.mask===(mask==='1'))&&(!evidence||r.evidence===evidence)&&(!age||(age==='both'?r.puppy_path&&r.adult_path:r[age+'_path'])));$('#gallery-status').textContent=rows.length?`Найдено примеров: ${rows.length}`:'';renderPhotos($('#gallery-content'),rows);};
+  const update=()=>{
+    $('#gallery-status').textContent='';
+    photoPager($('#gallery-content'),{color:$('#gallery-color').value,mask:$('#gallery-mask').value,evidence:$('#gallery-evidence').value,age:$('#gallery-age').value},(count,more)=>{$('#gallery-status').textContent=count?`${more?'Показано':'Найдено'} примеров: ${count}`:'';});
+  };
   $$('.filter-bar select').forEach(select=>select.addEventListener('change',update));
-  const version=routeVersion;api.gallery().then(rows=>{if(version!==routeVersion)return;galleryRows=rows;$('#gallery-content').classList.remove('loading');update();}).catch(()=>{if(version===routeVersion)$('#gallery-content').innerHTML=notice('Фотобаза сейчас недоступна. Попробуйте позже.','error');});
+  $('#gallery-content').classList.remove('loading');update();
 }
 const alleleLabels={DY:'DY · рыжий соболь',SY:'SY · зачернённый соболь',BS:'BS · хаунд-триколор',at:'at · классический триколор',a:'a · рецессивный чёрный',Em:'Em · маска',E:'E · без маски',e:'e · рецессивный рыжий',Kb:'Kb · доминантный чёрный',k:'k · разрешает A'};
 function geneticFields(prefix){return Object.entries(loci).map(([locus,alleles])=>`<div class="locus-row"><div class="locus-label"><strong>Локус ${locus}</strong><small>${{A:'Агути',E:'Маска / рыжий',K:'Чёрный'}[locus]}</small></div>${[0,1].map(i=>`<div class="field"><label for="${prefix}-${locus}-${i}">Аллель ${i+1}</label><select id="${prefix}-${locus}-${i}" name="${prefix}-${locus}-${i}" required><option value="">Выберите</option>${alleles.map(a=>option(a,alleleLabels[a],formMemory.genetic[`${prefix}-${locus}-${i}`])).join('')}</select></div>`).join('')}</div>`).join('');}

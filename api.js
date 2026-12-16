@@ -21,7 +21,16 @@ async function request(path,options={},authenticated=false){
   if(!response.ok)throw new Error(data?.error || data?.msg || data?.message || 'Не удалось выполнить запрос. Попробуйте ещё раз.');
   return data;
 }
-export async function gallery(){if(!connected)return [];return request('/rest/v1/examples?select=id,color_id,mask,dog_name,owner_name,photo_credit,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at&status=eq.approved&order=created_at.desc&limit=200');}
+export async function gallery({offset=0,limit=13,color='',mask='',evidence='',age=''}={}){
+  if(!connected)return [];
+  const query=new URLSearchParams({select:'id,color_id,mask,dog_name,owner_name,photo_credit,puppy_path,puppy_age,adult_path,adult_age,evidence,created_at',status:'eq.approved',order:'created_at.desc,id.desc',offset:String(offset),limit:String(limit)});
+  if(color)query.set('color_id','eq.'+color);
+  if(mask!=='')query.set('mask','eq.'+(mask==='1'));
+  if(evidence)query.set('evidence','eq.'+evidence);
+  if(age==='puppy'||age==='both')query.set('puppy_path','not.is.null');
+  if(age==='adult'||age==='both')query.set('adult_path','not.is.null');
+  return request('/rest/v1/examples?'+query);
+}
 export function publicImage(path){return base+'/storage/v1/object/public/public-photos/'+path.split('/').map(encodeURIComponent).join('/');}
 export async function submitExample(formData){return request('/functions/v1/submissions',{method:'POST',body:formData});}
 export async function login(email,password){
