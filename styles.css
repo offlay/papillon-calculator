@@ -153,3 +153,8 @@ body:has(dialog[open]){overflow:hidden}
   .article-header h1{font-size:clamp(1.65rem,7vw,2.1rem);overflow-wrap:normal;hyphens:auto}
 }
 @media(max-width:520px){.color-picker-grid .picker-card strong,.color-picker-grid .picker-card small{overflow-wrap:anywhere}.visual-picker-button{white-space:normal;text-align:left}}
+
+/* Plain close icon, with a generous invisible touch target. */
+.dialog-header .dialog-close{border:0;border-radius:0;background:transparent;box-shadow:none;flex:0 0 44px;width:44px;height:44px;-webkit-appearance:none;appearance:none;outline:none}
+.dialog-header .dialog-close:focus-visible{outline:2px solid var(--gold);outline-offset:1px;border-radius:6px}
+.dialog-header .dialog-close svg{width:20px;height:20px}
