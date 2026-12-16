@@ -185,3 +185,17 @@ test('Авторство фото необязательно, обрезаетс
   assert.equal((await env.call(submission(true,''))).status,200);assert.equal(inserted.photo_credit,'');
   assert.equal((await env.call(submission(true,'x'.repeat(151)))).status,400);
 });
+
+test('Размер хранилища виден только администратору и содержит агрегаты',async()=>{
+  let role='moderator',rpcCalls=0;
+  const env=setup((url,options)=>{
+    if(url.endsWith('/auth/v1/user'))return response({id:uid});
+    if(url.includes('/rest/v1/moderators?'))return response([{user_id:uid,email:'admin@example.test',role}]);
+    if(url.endsWith('/rpc/photo_storage_usage')){rpcCalls++;assert.equal(JSON.parse(options.body).p_actor,uid);return response({bytes:123,files:2,buckets:[{id:'incoming-photos',bytes:123,files:2}],checkedAt:'2026-12-16T12:00:00Z'});}
+    throw new Error('Неожиданный запрос');
+  });
+  assert.equal((await env.call(action({action:'storage-usage'}))).status,403);assert.equal(rpcCalls,0);
+  role='admin';const result=await env.call(action({action:'storage-usage'}));assert.equal(result.status,200);
+  const data=await result.json();assert.equal(data.bytes,123);assert.equal(data.referenceBytes,1e9);assert.equal(rpcCalls,1);
+  assert.equal((await env.call(action({action:'storage-usage'},false))).status,401);
+});

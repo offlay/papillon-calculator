@@ -80,6 +80,11 @@ async function cleanupMedia(){
 }
 async function moderation(req:Request){
   const mod=await actor(req);const data=await req.json();
+  if(data.action==='storage-usage'){
+    if(mod.role!=='admin')throw new RequestError('Только для администратора.',403);
+    const usage=await service('/rest/v1/rpc/photo_storage_usage',jsonPost({p_actor:mod.user_id}));
+    return {...usage,referenceBytes:1000000000};
+  }
   if(data.action==='cleanup')return cleanupMedia();
   if(data.action==='delete-media'){
     if(!uuid.test(data.id||'')||!['puppy','adult','example'].includes(data.kind))throw new RequestError('Неверный запрос удаления.');
